@@ -4,10 +4,10 @@ Player data for Roblox: [ProfileStore](https://madstudioroblox.github.io/Profile
 
 ## Install
 
-Install v0.6.0 with pesde. Review "Upgrading from 0.4.2" and the breaking changes from 0.3.0 in [CHANGELOG.md](CHANGELOG.md) before upgrading.
+Install v0.7.0 with pesde. Review "Upgrading from 0.4.2" and the breaking changes from 0.3.0 in [CHANGELOG.md](CHANGELOG.md) before upgrading.
 
 ```sh
-pesde add gh#daireb/PlayerStore#v0.6.0
+pesde add gh#daireb/PlayerStore#v0.7.0
 pesde install
 ```
 
@@ -94,6 +94,7 @@ Paths use string keys separated by `/`. Values must be finite numbers, booleans,
 | `loadAsync(player)` | Returns success; loads, migrates, reconciles and validates before exposing data. Acquisition has a 120-second cancellation deadline, allowing ProfileStore's stale-session recovery to finish. It first waits, within that deadline, for the same user's previous release on this server to land; while it waits it reads the key every 5 seconds and stops waiting once the old session can never write again (a newer session started, or the old one cleared its lock). Removing a key, or restoring an older version of it, while its session is live keeps that user out of the server that held it: a reset or restored key frees itself once its load count catches up, and a key that stays missing holds until that server restarts. Other servers are unaffected. Failed loads kick by default. Concurrent calls for the same Player share one attempt and its result. |
 | `unloadAsync(player)` | Cancels a pending load or starts session release. Does not wait for a save confirmation. |
 | `getData(player)` / `observe(player)` | Returns data / writable observable only while this store owns an active session; otherwise `nil`. |
+| `viewAsync(userId)` | Yields; returns a copy of any user's data as this build reads it, online or not: live for a player loaded on this server, otherwise their last save (an online player elsewhere can be an autosave behind), migrated in the copy alone. It takes no session and writes nothing. Returns `nil, reason` when it can't. Only `"Not found"` means the user has no save (one with nothing but queued messages has none); otherwise it is `"Store destroyed"`, `"ProfileStore is closing"`, or why the save couldn't be read, such as a failed migration. Data store errors are retried, so an outage keeps it yielding. The copy holds private fields too, so choose what leaves the server. Each call for a user who isn't loaded here is one `GetAsync`: rate limit and cache what players can ask for. |
 | `trySet(player, path, value)` / `trySetMany(player, updates)` | Returns `(boolean, error?)`. An empty batch is a successful no-op. Observable `set` / `setMany` raises on invalid writes. |
 | `waitForData(player, timeout?)` | Returns data or `nil` on timeout, failed load, departure, unload or destruction. Default: 120 seconds, matching the acquisition deadline. |
 | `confirmSavedAsync(player, predicate, timeout?)` | Returns `(boolean, error?)` once **LastSavedData** satisfies the predicate, requesting a save if needed and again every 5 seconds until the predicate holds (one request per profile, shared by concurrent confirmations). Follows the session through the Player's departure and its release save. Default: 15 seconds. Predicate must be synchronous, read-only and true only for a durable marker the write added. Only `true` is a fact: `false` means not confirmed (`"Data not loaded"`, `"Session lost"`, `"Not in final save"`, `"Save confirmation timed out"` or a predicate error), and a timed-out write can still land. |

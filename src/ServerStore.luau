@@ -72,6 +72,8 @@ type Schema<T> = {
 
 type ProfileStoreModule = {
 	New: (storeId: string, template: { [string]: any }) -> any,
+	--- ProfileStore's own flag. A wrapper without it makes `viewAsync` answer "Not found" while the server closes.
+	IsClosing: boolean?,
 }
 
 type MailboxConfig = {
@@ -164,6 +166,7 @@ function ServerStore.new<T>(config: ServerStoreConfig<T>)
 	local self = setmetatable({
 		_schema = schema,
 		_migrations = migrations,
+		_profileStore = config.profileStore,
 		_playerStore = playerStore,
 		_remoteEvent = remoteEvent,
 		_profiles = {} :: { [number]: any },
@@ -249,12 +252,11 @@ end
 -- Migration system
 --------------------------------------------------------------------------------
 
-function ServerStore._runMigrations(self: any, player: Player, profile: any, canCommit: (() -> boolean)?): boolean
-	local original = profile.Data
+--- `original` as this build reads it, in a copy: migrated, missing defaults filled, validated. Nil with a
+--- reason for the log and one for the player when it can't be.
+function ServerStore._prepareData(self: any, original: any): ({ [string]: any }?, string?, string?)
 	if typeof(original) ~= "table" then
-		warn(`[PlayerStore] Invalid profile data for {player.DisplayName}`)
-		player:Kick("Invalid data - Please contact support")
-		return false
+		return nil, "Invalid profile data", "Invalid data - Please contact support"
 	end
 	local currentVersion = original[DATA_VERSION_KEY]
 	if currentVersion == nil then
@@ -267,9 +269,9 @@ function ServerStore._runMigrations(self: any, player: Player, profile: any, can
 		or currentVersion < -1
 		or currentVersion > latestVersion
 	then
-		warn(`[PlayerStore] Unsupported data version {tostring(currentVersion)} for {player.DisplayName}`)
-		player:Kick("Unsupported data version - Please contact support")
-		return false
+		return nil,
+			`Unsupported data version {tostring(currentVersion)}`,
+			"Unsupported data version - Please contact support"
 	end
 
 	-- Never run migrations on live Data. An autosave can happen while a
@@ -285,9 +287,9 @@ function ServerStore._runMigrations(self: any, player: Player, profile: any, can
 				data[DATA_VERSION_KEY] = i
 			end)
 			if not success then
-				warn(`[PlayerStore] Migration {i} failed for {player.DisplayName}: {err}`)
-				player:Kick(`Data migration failed at version {i}. Please rejoin or contact support.`)
-				return false
+				return nil,
+					`Migration {i} failed: {err}`,
+					`Data migration failed at version {i}. Please rejoin or contact support.`
 			end
 		end
 	end
@@ -296,27 +298,30 @@ function ServerStore._runMigrations(self: any, player: Player, profile: any, can
 		-- copying their output into independently owned, mutable trees.
 		local valid, errorPath = DataValue.validate(data)
 		if not valid then
-			warn(`[PlayerStore] Validation failed for {player.DisplayName}: {errorPath}`)
-			player:Kick(`Data validation failed: {errorPath}. Please contact support.`)
-			return false
+			return nil, `Validation failed: {errorPath}`, `Data validation failed: {errorPath}. Please contact support.`
 		end
 		data = deepClone(data)
 	end
 	local reconciled, reconcileError = pcall(reconcile, data, self._schema.template :: any, self._schema.mapPaths, "")
 	if not reconciled then
-		warn(`[PlayerStore] Reconcile failed for {player.DisplayName}: {reconcileError}`)
-		player:Kick("Data migration failed - Please contact support")
-		return false
+		return nil, `Reconcile failed: {reconcileError}`, "Data migration failed - Please contact support"
 	end
 	data[DATA_VERSION_KEY] = latestVersion
 
 	local valid, errorPath = Validation.validateData(data, self._schema.template :: any, self._schema.mapPaths)
 	if not valid then
-		warn(`[PlayerStore] Validation failed for {player.DisplayName}: {errorPath}`)
-		player:Kick(`Data validation failed: {errorPath}. Please contact support.`)
+		return nil, `Validation failed: {errorPath}`, `Data validation failed: {errorPath}. Please contact support.`
+	end
+	return data, nil, nil
+end
+
+function ServerStore._runMigrations(self: any, player: Player, profile: any, canCommit: (() -> boolean)?): boolean
+	local data, reason, kickMessage = self:_prepareData(profile.Data)
+	if not data then
+		warn(`[PlayerStore] {reason} for {player.DisplayName}`)
+		player:Kick(kickMessage)
 		return false
 	end
-
 	if canCommit and not canCommit() then
 		return false
 	end
@@ -970,6 +975,36 @@ end
 function ServerStore.getData<T>(self: any, player: Player): T?
 	local profile = self:_activeProfile(player)
 	return if profile then profile.Data else nil
+end
+
+--- A copy of `userId`'s data as this build reads it, whether or not they are online: live for a player loaded on this
+--- server, otherwise their last save, migrated in the copy alone. Takes no session and writes nothing, so it never
+--- disturbs a server that holds them. Nil with `"Not found"` for a user with no save, or with why it couldn't be read.
+--- Holds private fields too: the caller decides what another player may see.
+--- Yields, retrying data store errors, so an outage keeps it yielding.
+function ServerStore.viewAsync<T>(self: any, userId: number): (T?, string?)
+	assert(
+		type(userId) == "number" and userId == userId and userId % 1 == 0,
+		"[PlayerStore] viewAsync needs a whole user id"
+	)
+	if self._destroyed then
+		return nil, "Store destroyed"
+	end
+	local live = self._profiles[userId]
+	if live and live:IsActive() then
+		return deepClone(live.Data), nil
+	end
+	local ok, view = pcall(self._playerStore.GetAsync, self._playerStore, tostring(userId))
+	if not ok then
+		return nil, tostring(view)
+	end
+	-- ProfileStore answers nothing for a missing key, and while closing, when it can't tell. A key no session ever
+	-- loaded (it holds only queued messages, or can't be read) answers the template, with a load count of 0.
+	if view == nil or view.SessionLoadCount == 0 then
+		return nil, if self._profileStore.IsClosing == true then "ProfileStore is closing" else "Not found"
+	end
+	local data, reason = self:_prepareData(view.Data)
+	return data :: any, reason
 end
 
 function ServerStore.observe<T>(self: any, player: Player): ObservableTable.ObservableTable<T>?
