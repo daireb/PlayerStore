@@ -4,6 +4,12 @@ All notable changes to PlayerStore will be documented in this file.
 
 This project follows [Semantic Versioning](https://semver.org/).
 
+## [0.7.0] - 2026-12-16
+
+### Added
+
+- `viewAsync(userId)` returns a copy of any user's data, online or not, migrated, reconciled and validated as a load would be but in the copy alone. It takes no session and writes nothing, so a server that holds the user is undisturbed. It returns `nil` with a reason: only `"Not found"` means the user has no save; the others are `"Store destroyed"`, `"ProfileStore is closing"`, or why the save couldn't be read.
+
 ## [0.6.0] - 2026-11-26
 
 ### Added
