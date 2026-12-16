@@ -1091,6 +1091,28 @@ return function(Runtime, TestRunner)
 		t:expectEqual(senders[2], serverA.library.OPERATOR_SENDER)
 	end)
 
+	scenario("a view reads another server's save without a write, and finds none behind a queued message", function()
+		local serverA, storeA = boot("A")
+		local player = serverA:player(1)
+		t:expect(storeA:loadAsync(player))
+		t:expect(storeA:trySet(player, "Coins", 5))
+		t:expect(storeA:confirmSavedAsync(player, function(data)
+			return data.Coins == 5
+		end))
+		t:expectEqual(storeA:sendAsync { to = 2, kind = "gift", id = "gift:early", body = { amount = 1 } }, true)
+		local _, storeB = boot("B")
+		local writes = cluster.writes
+		t:expectEqual(storeB:viewAsync(1).Coins, 5)
+		for _, userId in { 2, 3 } do
+			local data, reason = storeB:viewAsync(userId)
+			t:expectNil(data)
+			t:expectEqual(reason, "Not found")
+		end
+		t:expectEqual(cluster.writes, writes)
+		t:expectEqual(#cluster:queue("2"), 1)
+		t:expect(storeA:getData(player) ~= nil, "the session it belongs to is undisturbed")
+	end)
+
 	scenario("a sender stolen after sending resends, and the receiver applies once", function()
 		local serverA, storeA = boot("A")
 		local sender = serverA:player(1)

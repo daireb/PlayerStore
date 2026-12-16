@@ -48,7 +48,8 @@ end
 
 --- `options.jobId` names this simulated server; `options.services` adds engine services by name.
 function Runtime.new(options: { jobId: string?, services: { [string]: any }? }?)
-	local world = { queue = {}, messages = {}, warnings = {}, profiles = {}, starts = 0, clock = os.clock }
+	local world =
+		{ queue = {}, messages = {}, warnings = {}, profiles = {}, views = {}, reads = 0, starts = 0, clock = os.clock }
 	local jobId = options and options.jobId or "Lune"
 	local extraServices = options and options.services or {}
 	local guids = 0
@@ -220,6 +221,12 @@ function Runtime.new(options: { jobId: string?, services: { [string]: any }? }?)
 	world.ProfileStore = {
 		New = function(_storeId, template)
 			return {
+				--- `world.views` holds saved data by key.
+				GetAsync = function(_, key)
+					world.reads += 1
+					local view = world.views[key]
+					return if view then { Data = clone(view), SessionLoadCount = 1 } else nil
+				end,
 				StartSessionAsync = function(_, _key, params)
 					world.starts += 1
 					if world.startHook then

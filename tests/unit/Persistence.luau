@@ -725,5 +725,46 @@ return function(Runtime, TestRunner)
 		end
 	end)
 
+	t:test("a view is migrated, filled in and starts no session", function()
+		local world, store = setup(nil, {
+			function(data)
+				data.Count += 1
+			end,
+		})
+		world.views["42"] = saved(0)
+		local data = store:viewAsync(42)
+		t:expectEqual(data.Count, 3)
+		t:expectEqual(data.Added, 7)
+		t:expectEqual(world.starts, 0)
+		store:Destroy()
+	end)
+
+	t:test("a view says whether there is no save or one it can't read", function()
+		local world, store = setup(nil)
+		local missing, missingReason = store:viewAsync(42)
+		t:expectNil(missing)
+		t:expectEqual(missingReason, "Not found")
+		world.views["42"] = saved(99)
+		local newer, newerReason = store:viewAsync(42)
+		t:expectNil(newer)
+		t:expectEqual(newerReason, "Unsupported data version 99")
+		world.ProfileStore.IsClosing = true
+		local _, closingReason = store:viewAsync(7)
+		t:expectEqual(closingReason, "ProfileStore is closing")
+		store:Destroy()
+	end)
+
+	t:test("a view of a player loaded here is a copy of their live data", function()
+		local world, store, player = setup(saved(0))
+		t:expect(store:loadAsync(player))
+		t:expect(store:trySet(player, "Count", 9))
+		local data = store:viewAsync(player.UserId)
+		t:expectEqual(data.Count, 9)
+		t:expectEqual(world.reads, 0)
+		data.Count = 0
+		t:expectEqual(store:getData(player).Count, 9)
+		store:Destroy()
+	end)
+
 	t:run()
 end
