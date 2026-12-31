@@ -96,6 +96,7 @@ Paths use string keys separated by `/`. Values must be finite numbers, booleans,
 | `getData(player)` / `observe(player)` | Returns data / writable observable only while this store owns an active session; otherwise `nil`. |
 | `viewAsync(userId)` | Yields; returns a copy of any user's data as this build reads it, online or not: live for a player loaded on this server, otherwise their last save (an online player elsewhere can be an autosave behind), migrated in the copy alone. It takes no session and writes nothing. Returns `nil, reason` when it can't. Only `"Not found"` means the user has no save (one with nothing but queued messages has none); otherwise it is `"Store destroyed"`, `"ProfileStore is closing"`, or why the save couldn't be read, such as a failed migration. Data store errors are retried, so an outage keeps it yielding. The copy holds private fields too, so choose what leaves the server. Each call for a user who isn't loaded here is one `GetAsync`: rate limit and cache what players can ask for. |
 | `trySet(player, path, value)` / `trySetMany(player, updates)` | Returns `(boolean, error?)`. An empty batch is a successful no-op. Observable `set` / `setMany` raises on invalid writes. |
+| `settle(player, id, callback?)` | Answers the client's prediction `id`: the public writes `callback` makes to `player` reach the client in one message with the id. See [Client prediction](#client-prediction). Returns the callback's results. |
 | `waitForData(player, timeout?)` | Returns data or `nil` on timeout, failed load, departure, unload or destruction. Default: 120 seconds, matching the acquisition deadline. |
 | `confirmSavedAsync(player, predicate, timeout?)` | Returns `(boolean, error?)` once **LastSavedData** satisfies the predicate, requesting a save if needed and again every 5 seconds until the predicate holds (one request per profile, shared by concurrent confirmations). Follows the session through the Player's departure and its release save. Default: 15 seconds. Predicate must be synchronous, read-only and true only for a durable marker the write added. Only `true` is a fact: `false` means not confirmed (`"Data not loaded"`, `"Session lost"`, `"Not in final save"`, `"Save confirmation timed out"` or a predicate error), and a timed-out write can still land. |
 | `onSave(callback)` | Registers `(player, data)` before ProfileStore saves; returns a disconnect function. Synchronous hooks may update save-only metadata directly; these changes are not validated or replicated. |
@@ -170,11 +171,50 @@ It checks the message as `outboxUpdate` and the outbox write do, writes no outbo
 - The inbox is never pruned (about 50 bytes per message received): pruning would let a late resend apply twice. `wipeData` keeps both roots; admin tools that replace saved data must keep them too.
 - Limits: ProfileStore keeps at most 1000 unread messages per key and drops the oldest. A corrupt-key reset or `RemoveAsync` discards the queue. A message whose sender's server dies or shuts down between saving and sending waits for the sender's next session. PlayerStore does not check that `to` has a profile: a message to an id that never joins waits forever, and its outbox entry is already deleted, so validate the recipient before the deciding write. ProfileStore acts on at most one message notification per profile every 6 seconds, so a second message within about 6 seconds to a recipient on another server waits for that server's next save.
 
+## Client prediction
+
+A client can show a change before the server has made it, so every screen reading the data updates in the same frame as the click. The client store then shows the server's data with each pending guess replayed over it, so server writes never show late, and the server's answer replaces the guess in one step.
+
+On the client, `predict` takes a rule: a function from the data to the writes the change makes, in the form `trySetMany` takes, or `nil` when the change can't be made. Send the guess's `id` with your own request:
+
+```lua
+local guess = data:predict(function(d)
+    if d.Gems < 10 then
+        return nil
+    end
+    return { { path = "Gems", value = d.Gems - 10 } }
+end)
+if guess:isPending() then
+    SpendRemote:FireServer(guess.id)
+end
+```
+
+On the server, wrap the request's writes in `settle` with that id:
+
+```lua
+SpendRemote.OnServerEvent:Connect(function(player, guessId)
+    store:settle(player, guessId, function()
+        local gems = store:getData(player).Gems
+        if gems >= 10 then
+            store:trySet(player, "Gems", gems - 10)
+        end
+    end)
+end)
+```
+
+- **The rule is replayed** over the server's data after every server write until the guess ends, so write it against the data it is given (`d.Gems - 10`, not a number worked out earlier). It must not yield or edit that data, and should give the same answer for the same data. A rule that returns `nil` on a replay shows nothing for now and applies again if a later write allows it. One rule can run on both sides: the server calls it with `getData(player)` and passes the result to `trySetMany`.
+- **A guess ends** when the server settles it, after `options.timeout` seconds (`predict(rule, { timeout = 10 })`, default 5) or on `guess:cancel()`. A timeout logs a warning: it means no answer came, usually a handler that never reached `settle`. A late answer to a guess that has gone is harmless.
+- **A refusal is a `settle` with no writes** (`store:settle(player, id)`, or a callback that writes nothing): the guess is dropped and the client shows the server's data again.
+- **A guess is not kept** when the rule refuses the change at `predict` (it returned `nil`, errored, or returned writes the server would refuse, which is logged) or the store has not loaded; `isPending()` is then false at once, so skip the request.
+- **`settle` is safe with any id.** It comes from the client: one that isn't a number, or `nil` from a request that predicted nothing, leaves the writes replicating as they always do, and an id the client doesn't know is ignored there. The callback must not yield, so do any waiting first; if it errors, the answer is still sent and the error is raised again. Writes to private fields are omitted as usual, and a shared rule's writes to private fields are skipped on the client, which also means a rule that reads private fields can't run there.
+- **While a guess is pending**, listeners fire only for paths whose shown value changed, so a guess that was right settles without a notification. The store replaces tables on changed paths in that time; it does not edit them, so read through `get` again; don't hold a nested table. `get()` itself always returns the same root table.
+
 ### Client and observation
 
 - `get(path?)`: current value; before loading this is schema defaults.
 - `listen(path?, callback)`: future changes; returns a disconnect function.
 - `bind(path?, callback)`: subscribes and also invokes the callback with the current value.
+- `predict(rule, options?)`: shows a change before the server makes it and returns a guess with `id`, `isPending()` and `cancel()`. See [Client prediction](#client-prediction).
 - `waitUntilLoaded(timeout?)`: returns readiness, default 30 seconds; `isLoaded()` checks immediately. A timeout does not cancel replication: a later snapshot can still load while the server finishes session recovery.
 - `Destroy()`: disconnects replication and wakes pending waits with `false`.
 

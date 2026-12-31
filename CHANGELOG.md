@@ -4,6 +4,16 @@ All notable changes to PlayerStore will be documented in this file.
 
 This project follows [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Added
+
+- Client prediction. `ClientStore:predict(rule, options?)` shows a change before the server has made it: `rule` takes the data and returns the writes the change makes (as `trySetMany` takes them), or `nil` when it can't be made. The client store shows the server's data with every pending rule replayed over it, so `get`, `listen` and `bind` all see the guess in the same step and a server write under a guess shows at once. It returns a guess with `id`, `isPending()` and `cancel()`; a guess also ends after `options.timeout` seconds (default 5), with a warning.
+- `ServerStore:settle(player, id, callback?)` answers a prediction: the public writes the callback makes to that player reach the client in one message with the id, so the guess is dropped in the same step as the data that replaces it. No writes is a refusal. An id that isn't a number leaves the writes replicating as before.
+- Exports the `Rule`, `PredictOptions` and `Guess` types.
+
+Stores that never call `predict` or `settle` behave as before. While a guess is pending, client listeners fire only for paths whose shown value changed, and tables on changed paths are replaced, not edited in place.
+
 ## [0.7.0] - 2026-12-16
 
 ### Added

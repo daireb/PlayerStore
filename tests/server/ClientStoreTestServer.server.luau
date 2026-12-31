@@ -44,6 +44,12 @@ signalRemote.OnServerEvent:Connect(function(player, action: string, value: any)
 			{ path = "Resources/Cash", value = value.cash },
 			{ path = "Resources/XP", value = value.xp },
 		})
+	elseif action == "spend" then
+		store:settle(player, value.id, function()
+			obs:set("Resources/Cash", obs:get("Resources/Cash") - value.amount)
+		end)
+	elseif action == "refuse" then
+		store:settle(player, value)
 	end
 end)
 

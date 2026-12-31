@@ -177,6 +177,61 @@ t:test("root listen fires on any change", function()
 	disconnect()
 end)
 
+t:test("a predicted spend shows at once and settles without a flicker", function()
+	t:expect(clientStore:waitUntilLoaded(), "initial snapshot received")
+	local signalRemote = ReplicatedStorage:WaitForChild("__PlayerStoreTestSignal", 5)
+	t:expectNotNil(signalRemote, "server signal remote found")
+
+	signalRemote:FireServer("setCash", 100)
+	local startTime = tick()
+	while clientStore:get("Resources/Cash") ~= 100 and tick() - startTime < 5 do
+		task.wait(0.1)
+	end
+	t:expectEqual(clientStore:get("Resources/Cash"), 100, "starting balance")
+
+	local seen = {}
+	local disconnect = clientStore:listen("Resources/Cash", function(value)
+		table.insert(seen, value)
+	end)
+	local guess = clientStore:predict(function(data)
+		return { { path = "Resources/Cash", value = data.Resources.Cash - 10 } }
+	end)
+	t:expect(guess:isPending(), "guess is pending")
+	t:expectEqual(clientStore:get("Resources/Cash"), 90, "shown before the server answered")
+
+	signalRemote:FireServer("spend", { id = guess.id, amount = 10 })
+	startTime = tick()
+	while guess:isPending() and tick() - startTime < 4 do
+		task.wait(0.1)
+	end
+	t:expect(not guess:isPending(), "server settled the guess")
+	t:expectEqual(clientStore:get("Resources/Cash"), 90, "real balance shown")
+	t:expectEqual(#seen, 1, "listener fired for the guess alone")
+	t:expectEqual(seen[1], 90)
+
+	disconnect()
+end)
+
+t:test("a refused prediction is taken back", function()
+	t:expect(clientStore:waitUntilLoaded(), "initial snapshot received")
+	local signalRemote = ReplicatedStorage:WaitForChild("__PlayerStoreTestSignal", 5)
+	t:expectNotNil(signalRemote, "server signal remote found")
+
+	local before = clientStore:get("Resources/Cash")
+	local guess = clientStore:predict(function(data)
+		return { { path = "Resources/Cash", value = data.Resources.Cash + 1000 } }
+	end)
+	t:expectEqual(clientStore:get("Resources/Cash"), before + 1000, "guess shown")
+
+	signalRemote:FireServer("refuse", guess.id)
+	local startTime = tick()
+	while guess:isPending() and tick() - startTime < 4 do
+		task.wait(0.1)
+	end
+	t:expect(not guess:isPending(), "server refused the guess")
+	t:expectEqual(clientStore:get("Resources/Cash"), before, "back to the real balance")
+end)
+
 local _, failed = t:run()
 clientStore:Destroy()
 assert(failed == 0, "ClientStore integration failed")

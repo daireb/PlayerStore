@@ -120,6 +120,22 @@ local ServerStore = {}
 ServerStore.__index = ServerStore
 ServerStore.OPERATOR_SENDER = OPERATOR_SENDER
 
+--- Adds a write to an open answer, keeping its paths disjoint as a batch must be. Table values are the
+--- live ones, so a held parent already carries a later write beneath it.
+local function holdWrite(answer: any, path: string, value: any)
+	local kept = {}
+	for _, prior in answer.updates do
+		if string.sub(path, 1, #prior.path + 1) == prior.path .. "/" then
+			return
+		end
+		if prior.path ~= path and string.sub(prior.path, 1, #path + 1) ~= path .. "/" then
+			table.insert(kept, prior)
+		end
+	end
+	table.insert(kept, { path = path, value = value })
+	answer.updates = kept
+end
+
 local function cancelSnapshotTimer(self: any, player: Player)
 	local timer = self._snapshotTimers[player]
 	self._snapshotTimers[player] = nil
@@ -199,6 +215,8 @@ function ServerStore.new<T>(config: ServerStoreConfig<T>)
 		_nextReleaseCallbackId = 0,
 		-- Sessions running before-release hooks stay writable after their Player leaves.
 		_settling = {} :: { [Player]: any },
+		--- Open `settle` calls: the ids being answered and the public writes held back to travel with them.
+		_answers = setmetatable({} :: { [Player]: any }, { __mode = "k" }),
 		_destroyed = false,
 		_onSessionEnd = function(plr: Player)
 			plr:Kick("Data session ended - Please rejoin")
@@ -383,6 +401,7 @@ function ServerStore._sendDelta(self: any, player: Player, profile: any, path: s
 	then
 		return
 	end
+	local answer = self._answers[player]
 	if updates ~= nil then
 		local publicUpdates = {}
 		for _, update in updates do
@@ -390,12 +409,73 @@ function ServerStore._sendDelta(self: any, player: Player, profile: any, path: s
 				table.insert(publicUpdates, { path = update.path, value = update.value })
 			end
 		end
-		if #publicUpdates > 0 then
+		if answer then
+			for _, update in publicUpdates do
+				holdWrite(answer, update.path, update.value)
+			end
+		elseif #publicUpdates > 0 then
 			self._remoteEvent:FireClient(player, publicUpdates)
 		end
 	elseif self:_isPublicPath(path) then
-		self._remoteEvent:FireClient(player, path, value)
+		if answer then
+			holdWrite(answer, path, value)
+		else
+			self._remoteEvent:FireClient(player, path, value)
+		end
 	end
+end
+
+--[=[
+	Answers the client's prediction `id` (`guess.id` from `ClientStore:predict`,
+	sent with the game's own request). The public writes `callback` makes to
+	`player` reach the client in one message with the id, so the guess goes in
+	the same step as the data that replaces it. With no writes the guess is
+	simply dropped, which is how a request is refused.
+
+	`callback` is optional and must not yield; do any waiting first. Its results
+	are returned and its error is raised again, after the answer is sent. An id
+	that isn't a number (a request that predicted nothing, or a tampered one)
+	leaves the writes replicating as they always do.
+]=]
+function ServerStore.settle(self: any, player: Player, id: any, callback: (() -> ...any)?): ...any
+	local answers = id ~= nil and type(id) == "number" and id == id and math.abs(id) ~= math.huge
+	local answer = self._answers[player]
+	if not answers and answer == nil then
+		if callback then
+			return callback()
+		end
+		return
+	end
+	local opened = answer == nil
+	if opened then
+		answer = { ids = {}, updates = {} }
+		self._answers[player] = answer
+	end
+	if answers then
+		table.insert(answer.ids, id)
+	end
+
+	local results = table.pack(true)
+	if callback then
+		local thread = coroutine.create(callback)
+		results = table.pack(coroutine.resume(thread))
+		if coroutine.status(thread) ~= "dead" then
+			-- Left running: its later writes are real, and replicate on their own.
+			warn(`[PlayerStore] settle callback for prediction {tostring(id)} yielded; it was answered at the yield`)
+			results = table.pack(true)
+		end
+	end
+
+	if opened then
+		self._answers[player] = nil
+		if not self._destroyed and player.Parent == Players then
+			self._remoteEvent:FireClient(player, answer.updates, answer.ids)
+		end
+	end
+	if not results[1] then
+		error(results[2], 0)
+	end
+	return table.unpack(results, 2, results.n)
 end
 
 function ServerStore._clearOwnedProfile(self: any, player: Player, profile: any)

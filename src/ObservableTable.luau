@@ -42,6 +42,7 @@ export type ObservableTable<T> = {
 		& ((self: ObservableTable<T>, path: string, callback: Callback) -> () -> ()),
 	applyUpdate: (self: ObservableTable<T>, path: string, value: any) -> (),
 	applyUpdates: (self: ObservableTable<T>, updates: { Update }) -> (),
+	announce: (self: ObservableTable<T>, updates: { Update }) -> (),
 	Destroy: (self: ObservableTable<T>) -> (),
 }
 
@@ -535,6 +536,19 @@ end
 ]=]
 function ObservableTable.applyUpdates<T>(self: InternalObservableTable<T>, updates: { Update })
 	commitUpdates(self, copyUpdates(updates), true, false)
+end
+
+--[=[
+	Tells listeners about `updates` that the table already holds, as one batch.
+	Paths may overlap; each listener still fires once. Used by ClientStore, which
+	works out what it shows itself while predictions are pending.
+]=]
+function ObservableTable.announce<T>(self: InternalObservableTable<T>, updates: { Update })
+	local keysByUpdate = {}
+	for _, update in updates do
+		keysByUpdate[update] = string.split(update.path, "/")
+	end
+	notifyUpdates(self, updates, keysByUpdate)
 end
 
 local function destroyObserverNode(node: ObserverNode)

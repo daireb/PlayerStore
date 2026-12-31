@@ -3,8 +3,8 @@
 ## Responsibilities
 
 - **ProfileStore** owns persistence, session locks, autosave and shutdown saving. It is supplied by the consumer; PlayerStore does not install another shutdown saver.
-- **PlayerStore** owns schema validation, load transformations, tracked writes and replication to the owning client. With a mailbox configured, it also owns message transport and deduplication between profiles.
-- **The game** owns load/unload ordering, economy rules, receipt handling, UI bindings and recovery policy, and the message kinds, their policy and the decisions that send them. It must settle buffered values before release, normally in an `onBeforeRelease` hook.
+- **PlayerStore** owns schema validation, load transformations, tracked writes and replication to the owning client, including what that client shows while its predictions are pending. With a mailbox configured, it also owns message transport and deduplication between profiles.
+- **The game** owns load/unload ordering, economy rules, receipt handling, UI bindings and recovery policy, the requests a client makes and the rules it predicts them with, and the message kinds, their policy and the decisions that send them. It must settle buffered values before release, normally in an `onBeforeRelease` hook.
 
 The library stays independent of Fusion, Vide, service frameworks and a game's data schema. `src/init.luau` exposes schema helpers and store constructors; internal modules remain small, ordinary Luau modules.
 
@@ -32,9 +32,21 @@ Replication runs through a synchronous internal commit hook **before** user call
 
 One `RemoteEvent`, `__PlayerStore_{storeId}`, belongs to each server store. The client subscribes before requesting `"snapshot"`; a request arriving before load is held until the profile is ready. Repeated requests are coalesced to at most one snapshot per second, allowing client recreation without unbounded full-profile responses. Clients send no paths or mutations.
 
-Snapshots contain only declared public root fields. Deltas filter using the same root-field policy; private roots, undeclared legacy roots and `_DataVersion` never replicate. Nested private markers are rejected, avoiding recursive redaction on every message. The client replaces a root snapshot and ignores deltas until initialized. Batches cross the remote as one message.
+Snapshots contain only declared public root fields. Deltas filter using the same root-field policy; private roots, undeclared legacy roots and `_DataVersion` never replicate. Nested private markers are rejected, avoiding recursive redaction on every message. The client replaces a root snapshot and ignores deltas until initialized. Batches cross the remote as one message. A batch may carry a second argument, the prediction ids it settles.
 
 Normally one client store lives for the player's session; destroying and recreating it requests a fresh snapshot. Server unload/reload while that same client continues running is not a supported reset protocol; normal unloading is paired with departure.
+
+## Client prediction
+
+A guess is a rule, a function from the data to the writes a change makes, kept on the client until the server answers. While any guess is pending the client store holds two roots: the server's data, and what it shows, which is that data with every pending rule replayed in order. A rule and not a value, so that a server write under a guess shows at once with the guess over it, instead of being hidden until the guess ends.
+
+Neither root is edited in that time. A write copies the tables on its path and shares the rest, so the previous shown root stays whole and is compared, path by path, with the new one. Listeners hear only of paths whose shown value changed, among those the server wrote and those a guess wrote before or now; a guess the server confirms therefore settles silently. The root table `get()` returns keeps its identity; its top-level entries are swapped in. With no guess pending the store drops both roots and applies deltas in place, exactly as a store that never predicts does.
+
+The answer has to arrive with the data it concerns. Data first, and the guess is replayed over its own result, counted twice; answer first, and the old value shows for a moment. So `settle(player, id, callback)` holds back the public writes made to that player while the callback runs and sends them as one batch with the id, and the client removes the guess and applies the batch in one step. Held writes are kept disjoint, as a batch must be: a later write to the same path or an ancestor replaces the earlier one, and a write beneath a held table is already in it, since held values are the live tables. The callback cannot yield, or unrelated writes would be held with it; one that does is answered at the yield. A callback that errors is answered too, so a failed request never leaves its guess to time out.
+
+The id travels on the game's own remote, so PlayerStore's remote still accepts nothing but the snapshot request. An id is only ever sent back to the player it came from, and one the client doesn't know is ignored, so a forged id changes nothing but that client's own display. The timeout is a backstop for an answer that never comes, not how a guess normally ends, which is why it warns.
+
+A guess applies what the server would: its writes pass the same schema validation, may not overlap, and may not create missing parents; one that fails shows nothing and is logged. Writes to private roots are skipped, since a rule shared with the server names fields this client never receives.
 
 ## Save confirmation
 

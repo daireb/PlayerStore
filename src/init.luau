@@ -15,6 +15,9 @@ export type Outgoing = ServerStore.Outgoing
 export type MessageMeta = ServerStore.MessageMeta
 export type MessageResult = ServerStore.MessageResult
 export type MessageHandler = ServerStore.MessageHandler
+export type Rule<T> = ClientStore.Rule<T>
+export type PredictOptions = ClientStore.PredictOptions
+export type Guess = ClientStore.Guess
 
 return {
 	schema = Schema.schema,
